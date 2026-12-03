@@ -1,0 +1,35 @@
+# secrets: never commit keys
+.env
+.env.*
+*.key
+*secret*
+*credentials*
+
+# LLM response cache (can be large, and is per-key spend history)
+.llm_cache.jsonl
+*.jsonl.bak
+
+# assignment data and answers (company material; keep the repo private or leave these out)
+data/
+answers_dev.json
+
+# submission artefacts and agent transcripts (packed separately with pack.py)
+submission_*.zip
+transcripts/
+decisions.md
+
+# audit / synthetic outputs
+audit*.jsonl
+synth*/
+
+# python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.idea/
+.vscode/
+.DS_Store
