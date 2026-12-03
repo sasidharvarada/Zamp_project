@@ -14,8 +14,9 @@ from __future__ import annotations
 
 import json
 import os
+import queue
+import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import date, timedelta
 
@@ -58,6 +59,7 @@ class LlmSettings:
     workers: int = 12
     budget_usd: float = 0.30
     deadline_s: float = 150.0  # stop issuing calls after this long; the run limit is 300 s
+    collect_deadline_s: float = 200.0  # stop waiting for answers; a stuck call can retry for ~5 min
     est_call_usd: float = 0.0006  # pessimistic per-call estimate until we have measured spend
 
 
@@ -95,31 +97,54 @@ class LlmReader:
     # ------------------------------------------------------------------ reading
 
     def read_many(self, ctx: Context, items: list[Pending]) -> list[Remittance]:
+        """Read items on daemon worker threads, and never wait past the collect deadline:
+        llm.py retries a failing call for minutes, and a run over 300 s scores nothing.
+        Unfinished calls are abandoned (daemon threads do not block the process)."""
         if not items:
             return []
-        out: list[Remittance] = []
-        with ThreadPoolExecutor(max_workers=self.s.workers) as pool:
-            futures = {}
-            for item in items:
-                if not self._may_call(len(futures)):
-                    self.log.append(f"llm: stopped after {len(futures)} calls (budget/deadline guard)")
-                    break
-                futures[pool.submit(self._read_one, ctx, item)] = item
-            for fut in as_completed(futures):
+        todo: queue.Queue = queue.Queue()
+        for item in items:
+            todo.put(item)
+        results: list[Remittance] = []
+        lock = threading.Lock()
+        issued = [0]
+
+        def worker() -> None:
+            while True:
                 try:
-                    rem = fut.result()
+                    item = todo.get_nowait()
+                except queue.Empty:
+                    return
+                with lock:
+                    if not self._may_call():
+                        return
+                    issued[0] += 1
+                try:
+                    rem = self._read_one(ctx, item)
                 except Exception as e:  # never let the reader break the run
-                    self.log.append(f"llm: {futures[fut].email.id} failed: {type(e).__name__}")
+                    with lock:
+                        self.log.append(f"llm: {item.email.id} failed: {type(e).__name__}")
                     continue
                 if rem is not None:
-                    out.append(rem)
-        spent = getattr(self.llm, "spent_usd", 0.0)
-        self.log.append(f"llm: read {len(out)} item(s), run spend so far ${spent:.4f}")
-        return out
+                    with lock:
+                        results.append(rem)
 
-    def _may_call(self, issued: int) -> bool:
+        threads = [threading.Thread(target=worker, daemon=True) for _ in range(min(self.s.workers, len(items)))]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(max(0.0, self.s.collect_deadline_s - (time.monotonic() - self.started)))
+        with lock:
+            if any(t.is_alive() for t in threads):
+                self.log.append("llm: collect deadline reached, abandoning unfinished calls")
+            done = sorted(results, key=lambda r: r.source_id)  # deterministic, whatever finished first
         spent = getattr(self.llm, "spent_usd", 0.0)
-        projected = spent + (issued + 1) * self.s.est_call_usd * 0.5  # in-flight calls, half-way done
+        self.log.append(f"llm: {issued[0]} call(s), {len(done)} usable, run spend so far ${spent:.4f}")
+        return done
+
+    def _may_call(self) -> bool:
+        spent = getattr(self.llm, "spent_usd", 0.0)
+        projected = spent + self.s.workers * self.s.est_call_usd  # calls that may still be in flight
         return projected < self.s.budget_usd and time.monotonic() - self.started < self.s.deadline_s
 
     def _read_one(self, ctx: Context, item: Pending) -> Remittance | None:

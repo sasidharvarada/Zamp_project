@@ -107,9 +107,10 @@ class SplitPayment:
             approx = ix.ctx.approx_inr(inv, inv.due_date)
             if approx is None:
                 continue
+            floor = approx * (1 - ix.max_shrink(lines, inv.customer_id)) - 2 * ix.fee  # loop-invariant
             for i, first in enumerate(lines):
                 need_hi = approx * 1.01 - first.line.amount
-                need_lo = approx * (1 - ix.max_shrink(lines, inv.customer_id)) - 2 * ix.fee - first.line.amount
+                need_lo = floor - first.line.amount
                 for j in range(max(i + 1, bisect.bisect_left(amounts, need_lo)), bisect.bisect_right(amounts, need_hi)):
                     second = lines[j]
                     if abs((first.line.date - second.line.date).days) > t.split_max_days:

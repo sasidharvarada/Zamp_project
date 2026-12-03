@@ -1,6 +1,7 @@
 """The LLM reader with a stub model: no network, no spend."""
 
 import json
+import time
 import unittest
 
 from recon.pipeline import Pipeline
@@ -46,7 +47,22 @@ ADVICE = {"is_payment": True, "is_promise": False, "payer": "Kalpa Healthcare Pv
           "part_payment": None}
 
 
+class HangingLLM(StubLLM):
+    """A provider that never answers in time (llm.py would retry for minutes)."""
+
+    def complete(self, prompt, **kw):
+        time.sleep(30)
+        return self.reply
+
+
 class LlmReaderTests(unittest.TestCase):
+    def test_a_stuck_provider_cannot_blow_the_time_limit(self):
+        reader = LlmReader(HangingLLM(ADVICE), PRICES, LlmSettings(collect_deadline_s=0.5))
+        t0 = time.monotonic()
+        result = Pipeline(llm_reader=reader).run(scanned_batch_ledger().write(), PRICES).result()
+        self.assertLess(time.monotonic() - t0, 5)
+        self.assertIn("needs_review", result)
+
     def test_scan_turns_an_uncertain_batch_into_a_match(self):
         data = scanned_batch_ledger().write()
         before = Pipeline().run(data, PRICES).result()

@@ -12,7 +12,7 @@ from datetime import date, timedelta
 from .models import Adjustment, BankFacts, BankLine, Customer, Invoice, Remittance, RemittanceLink
 from .policy import Policy
 from .resolver import CustomerResolver, trading_names_from_notes
-from .text import compact
+from .text import compact, parse_amount, parse_date
 
 _TRAILING_NUMBER = re.compile(r"(\d+)\s*$")
 
@@ -29,7 +29,11 @@ def _serial(invoice_no: str) -> int | None:
 
 class FxTable:
     def __init__(self, rows: list[dict[str, str]]):
-        self._rates = {(r["currency"].upper(), r["date"]): float(r["inr_per_unit"]) for r in rows}
+        self._rates: dict[tuple[str, str], float] = {}
+        for r in rows:
+            day, rate = parse_date(r.get("date") or ""), parse_amount(r.get("inr_per_unit") or "")
+            if day and rate and r.get("currency"):
+                self._rates[(r["currency"].strip().upper(), day.isoformat())] = rate
 
     def rates_near(self, currency: str, day: date, window: int) -> list[float]:
         out = []
@@ -59,31 +63,46 @@ class Context:
     standing_adjustments: dict[str, list[Adjustment]] = field(default_factory=dict)  # by customer
     related_payers: dict[str, set[str]] = field(default_factory=dict)  # invoice owner -> payers
     po_lengths: tuple[int, int] = (0, 0)
+    skipped_rows: list[str] = field(default_factory=list)  # unreadable input rows, for the run log
 
     # ------------------------------------------------------------------ construction
 
     @classmethod
     def load(cls, data_dir: str, policy: Policy) -> "Context":
+        skipped: list[str] = []
         customers = {}
         for r in _read(data_dir, "customers.csv"):
+            if not r.get("customer_id"):
+                skipped.append("customer without id")
+                continue
             aliases = tuple(a.strip() for a in (r.get("known_aliases") or "").split(";") if a.strip())
             notes = r.get("notes") or ""
             customers[r["customer_id"]] = Customer(
-                r["customer_id"], r["legal_name"].strip(), aliases, trading_names_from_notes(notes), notes)
+                r["customer_id"], (r.get("legal_name") or "").strip(), aliases, trading_names_from_notes(notes), notes)
         invoices = {}
         for r in _read(data_dir, "invoices.csv"):
+            amount, due = parse_amount(r.get("amount") or ""), parse_date(r.get("due_date") or "")
+            if not r.get("invoice_id") or amount is None or due is None:
+                skipped.append(f"invoice {r.get('invoice_id')}")  # unreadable: cannot be matched safely
+                continue
+            number = r.get("invoice_no") or ""
             invoices[r["invoice_id"]] = Invoice(
-                id=r["invoice_id"], customer_id=r["customer_id"], number=r["invoice_no"],
-                serial=_serial(r["invoice_no"]), po_number=r.get("po_number") or "",
-                description=r.get("description") or "", amount=float(r["amount"]),
-                currency=(r.get("currency") or "INR").upper(),
-                invoice_date=date.fromisoformat(r["invoice_date"]),
-                due_date=date.fromisoformat(r["due_date"]))
-        bank = {r["txn_id"]: BankLine(r["txn_id"], date.fromisoformat(r["date"]), r["description"],
-                                      float(r["amount_inr"]))
-                for r in _read(data_dir, "bank.csv")}
+                id=r["invoice_id"], customer_id=r.get("customer_id") or "", number=number,
+                serial=_serial(number), po_number=r.get("po_number") or "",
+                description=r.get("description") or "", amount=amount,
+                currency=(r.get("currency") or "INR").strip().upper(),
+                invoice_date=parse_date(r.get("invoice_date") or "") or due,
+                due_date=due)
+        bank = {}
+        for r in _read(data_dir, "bank.csv"):
+            amount, day = parse_amount(r.get("amount_inr") or ""), parse_date(r.get("date") or "")
+            if not r.get("txn_id") or amount is None or day is None:
+                skipped.append(f"bank line {r.get('txn_id')}")
+                continue
+            bank[r["txn_id"]] = BankLine(r["txn_id"], day, r.get("description") or "", amount)
         ctx = cls(data_dir, policy, customers, invoices, bank, FxTable(_read(data_dir, "fx_rates.csv")),
                   CustomerResolver(customers))
+        ctx.skipped_rows = skipped
         ctx._build_indexes()
         return ctx
 

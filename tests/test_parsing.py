@@ -3,7 +3,7 @@ from datetime import date
 
 from recon.models import AdjustmentKind
 from recon.sources.remittances import parse_adjustments, quoted_serials
-from recon.text import find_payment_date, parse_inr_amounts
+from recon.text import find_payment_date, parse_amount, parse_date, parse_inr_amounts
 
 
 class MoneyParsing(unittest.TestCase):
@@ -18,6 +18,20 @@ class MoneyParsing(unittest.TestCase):
 
     def test_dollars_are_not_rupees(self):
         self.assertEqual(parse_inr_amounts("Hardware $1,200.00"), [])
+
+
+class TolerantInput(unittest.TestCase):
+    def test_amount_cells(self):
+        self.assertEqual(parse_amount("1,23,880.00"), 123880.0)
+        self.assertEqual(parse_amount("₹ 14,750"), 14750.0)
+        self.assertEqual(parse_amount("(14,750.00)"), -14750.0)
+        self.assertIsNone(parse_amount("n/a"))
+
+    def test_date_cells_and_headers(self):
+        self.assertEqual(parse_date("2026-07-23"), date(2026, 7, 23))
+        self.assertEqual(parse_date("23/07/2026"), date(2026, 7, 23))
+        self.assertEqual(parse_date("Thu, 23 Jul 2026 10:00:00 +0530"), date(2026, 7, 23))
+        self.assertIsNone(parse_date(""))
 
 
 class DateParsing(unittest.TestCase):

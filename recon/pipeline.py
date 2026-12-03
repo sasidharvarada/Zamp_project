@@ -77,19 +77,25 @@ class Pipeline:
                                     if (adj := standing_adjustments(c.notes))}
         ctx.remittances, pending = self._read_with_rules(ctx)
         lap("load+read")
-        candidates, decisions = self._score(ctx, prices)
+        generated, viable, decisions = self._score(ctx, prices)
         lap("score")
-        log: list[str] = []
+        log: list[str] = [f"skipped unreadable input: {', '.join(ctx.skipped_rows[:20])}"] if ctx.skipped_rows else []
         if self.llm_reader and pending:
-            wanted = self.llm_reader.worth_reading(ctx, pending, decisions)
-            extra = self.llm_reader.read_many(ctx, wanted)
+            rules_only = (list(ctx.remittances), generated, viable, decisions)
+            try:
+                wanted = self.llm_reader.worth_reading(ctx, pending, decisions)
+                extra = self.llm_reader.read_many(ctx, wanted)
+                lap("llm")
+                if extra:
+                    ctx.remittances = ctx.remittances + extra
+                    generated, viable, decisions = self._score(ctx, prices)
+                    lap("rescore")
+            except Exception as e:  # the LLM stage is optional: fall back to the rules-only result
+                log.append(f"llm stage failed ({type(e).__name__}); using the rules-only result")
+                ctx.remittances, generated, viable, decisions = rules_only
+                self._score_links_only(ctx)
             log += self.llm_reader.log
-            lap("llm")
-            if extra:
-                ctx.remittances = ctx.remittances + extra
-                candidates, decisions = self._score(ctx, prices)
-                lap("rescore")
-        stats = {"candidates": len(candidates), "viable": sum(c.vetoed is None for c in candidates),
+        stats = {"candidates": generated, "viable": len(viable),
                  "remittances": len(ctx.remittances), "linked_lines": len(ctx.remittance_links)}
         for d in decisions:
             stats[d.outcome.value] = stats.get(d.outcome.value, 0) + 1
@@ -110,14 +116,28 @@ class Pipeline:
                 read.append(rem)
         return read, pending
 
-    def _score(self, ctx: Context, prices: dict) -> tuple[list[Candidate], list[Decision]]:
+    def _score(self, ctx: Context, prices: dict) -> tuple[int, list[Candidate], list[Decision]]:
+        """Returns (candidates generated, viable candidates, decisions). Vetoed candidates
+        are dropped as soon as they are assessed, so memory follows the viable set."""
         learn_relationships(ctx, ctx.remittances)
         ctx.facts = read_bank(ctx)  # after remittances: emails can teach new payer names
         ctx.remittance_links = link_remittances(ctx)
-        candidates = self.generate(ctx)
-        for cand in candidates:
+        generated = self.generate(ctx)
+        total = len(generated)
+        viable = []
+        for cand in generated:
             self.assess(ctx, cand)
-        return candidates, decide(assign(candidates, self.policy.competition_temperature), prices)
+            if cand.vetoed is None:
+                viable.append(cand)
+        del generated
+        return total, viable, decide(assign(viable, self.policy.competition_temperature), prices)
+
+    @staticmethod
+    def _score_links_only(ctx: Context) -> None:
+        """Restore the indexes that match the rules-only remittances (for audits/diagnostics)."""
+        learn_relationships(ctx, ctx.remittances)
+        ctx.facts = read_bank(ctx)
+        ctx.remittance_links = link_remittances(ctx)
 
     def generate(self, ctx: Context) -> list[Candidate]:
         ix = Index(ctx)

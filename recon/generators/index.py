@@ -67,13 +67,9 @@ class Index:
     # ------------------------------------------------------------------ plausibility
 
     def standing_shrink(self, customer_id: str) -> float:
-        """Largest fraction a customer's standing deductions (e.g. TDS) can take off."""
-        gst = self.ctx.policy.tolerances.gst_rate
-        total = 0.0
-        for a in self.ctx.standing_adjustments.get(customer_id, []):
-            if a.rate:
-                total += a.rate / (1 + gst) if a.on_pre_tax_base else a.rate
-        return total
+        """Largest fraction a customer's standing deductions (e.g. TDS) can take off. An upper
+        bound: the amount rules also try the rate on the full value, not only the pre-GST base."""
+        return sum(a.rate for a in self.ctx.standing_adjustments.get(customer_id, []) if a.rate)
 
     def max_shrink(self, lines: list[BankFacts], owner: str | None) -> float:
         t = self.ctx.policy.tolerances
@@ -92,8 +88,12 @@ class Index:
             if rng is None:
                 return False
             lo, hi = lo + rng[0], hi + rng[1]
-        owner = invoices[0].customer_id
-        shrink = self.max_shrink(lines, owner) + extra_shrink
+        t = self.ctx.policy.tolerances
+        shrink = extra_shrink + self.standing_shrink(invoices[0].customer_id)
+        if any(f.gateway for f in lines):
+            shrink += t.gateway_fee_pct
+        if lo != hi:  # the FX spread only exists when some invoice is in a foreign currency
+            shrink += t.fx_spread_pct
         return lo * (1 - shrink) - self.fee * len(lines) - 2 <= received <= hi * 1.001 + 0.02
 
     @staticmethod

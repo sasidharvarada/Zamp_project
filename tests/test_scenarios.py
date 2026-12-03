@@ -114,6 +114,17 @@ class Traps(unittest.TestCase):
         p.run(m.write(), PRICES)
         self.assertEqual(p.ctx.remittance_links, {})
 
+    def test_malformed_rows_are_skipped_not_fatal(self):
+        m = (MiniLedger()
+             .customer("C1", "Opal Motors Pvt Ltd", "OPAL MOTORS")
+             .invoice("I1", "C1", 801, 82600.00, "2027-01-10")
+             .line("B1", "2027-01-12", "RTGS OPAL MOTOR 058548", "82,588.20")
+             .line("B2", "", "GARBLED", "abc"))
+        m.invoices.append({**m.invoices[0], "invoice_id": "I2", "due_date": "not a date", "amount": "n/a"})
+        report = Pipeline().run(m.write(), PRICES)
+        self.assertIn(group(["B1"], ["I1"]), groups(report.result()))
+        self.assertTrue(any("skipped" in line for line in report.log))
+
     def test_split_payment_declared_in_email(self):
         m = (MiniLedger()
              .customer("C1", "Narmada Pharma Ltd", "NARMADA PHARMA")

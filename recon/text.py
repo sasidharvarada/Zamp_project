@@ -78,10 +78,35 @@ _RELATIVE = re.compile(r"\b(today|yesterday|monday|tuesday|wednesday|thursday|fr
 
 
 def parse_date(text: str) -> date | None:
+    """An absolute date: ISO first (the kit's format), then 23/07/2026, '3 Aug 2026', or an
+    RFC 2822 email header ('Mon, 03 Aug 2026 10:00:00 +0530')."""
+    text = text or ""
     m = _ISO.search(text)
     if m:
         return _safe_date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    m = _DMY.search(text)
+    if m:
+        return _safe_date(int(m.group(3)), int(m.group(2)), int(m.group(1)))
+    for m in _D_MON.finditer(text):
+        month = _MONTHS.get(m.group(2).lower())
+        if month and m.group(3):
+            return _safe_date(int(m.group(3)), month, int(m.group(1)))
     return None
+
+
+_AMOUNT_NOISE = re.compile(r"[₹,\s]|INR|Rs\.?", re.IGNORECASE)
+
+
+def parse_amount(text: str) -> float | None:
+    """'123880.00', '1,23,880.00', '₹ 1,23,880', '(14,750.00)' -> float; junk -> None."""
+    raw = (text or "").strip()
+    negative = raw.startswith("(") and raw.endswith(")")
+    raw = _AMOUNT_NOISE.sub("", raw.strip("()"))
+    try:
+        value = float(raw)
+    except ValueError:
+        return None
+    return -value if negative else value
 
 
 def _safe_date(y: int, m: int, d: int) -> date | None:
