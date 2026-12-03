@@ -172,3 +172,7 @@ python pack.py --name "Your Name" --smoke  # also runs your solution on dev firs
 - Your score on the hidden data, under the three price sheets.
 - Code quality.
 - `decisions.md`: how extensible and platform-like your solution is, not only whether the core cases work.
+
+## Results (this submission)
+Dev set: **₹48,600 of ₹52,500 (92.6%)**, with 92 correct matches, 0 wrong and 13/13 reviews right.
+At hidden-test size (19× synthetic data): 89.3% in 4.1 s. Full breakdown in [results.md](results.md).
