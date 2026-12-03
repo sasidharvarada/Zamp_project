@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # Kestrel Supplies: match customer payments to invoices
 
 ## The problem
@@ -172,3 +173,6 @@ python pack.py --name "Your Name" --smoke  # also runs your solution on dev firs
 - Your score on the hidden data, under the three price sheets.
 - Code quality.
 - `decisions.md`: how extensible and platform-like your solution is, not only whether the core cases work.
+=======
+# Zamp_project
+>>>>>>> 437d0173bb76bde0a707d9a247ce69827f8b18a2
